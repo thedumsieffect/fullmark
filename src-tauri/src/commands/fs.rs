@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use serde_json::json;
+
+use crate::commands::debug_log::{append_debug_log_sync, path_metadata, text_digest};
 
 #[derive(Debug, Serialize)]
 pub struct FsError {
@@ -29,8 +32,21 @@ impl From<std::io::Error> for FsError {
 ///
 /// Returns the resolved canonical path on success.
 #[tauri::command]
-pub fn atomic_write_text(path: String, content: String) -> Result<String, FsError> {
+pub fn atomic_write_text(
+    path: String,
+    content: String,
+    expected_content: String,
+) -> Result<String, FsError> {
     let target = PathBuf::from(&path);
+    append_debug_log_sync(
+        "rust.atomic_write.begin",
+        json!({
+            "path": path,
+            "targetMetadata": path_metadata(&target),
+            "content": text_digest(&content),
+            "expectedContent": text_digest(&expected_content),
+        }),
+    );
 
     // Resolve parent + sanity check
     let parent = target
@@ -44,6 +60,33 @@ pub fn atomic_write_text(path: String, content: String) -> Result<String, FsErro
         .file_name()
         .and_then(|s| s.to_str())
         .ok_or_else(|| FsError::new("invalid_path", "could not read filename"))?;
+
+    let current = fs::read_to_string(&target)?;
+    append_debug_log_sync(
+        "rust.atomic_write.current_read",
+        json!({
+            "path": target.to_string_lossy(),
+            "targetMetadata": path_metadata(&target),
+            "current": text_digest(&current),
+            "matchesExpected": current == expected_content,
+            "matchesNewContent": current == content,
+        }),
+    );
+    if current != expected_content {
+        append_debug_log_sync(
+            "rust.atomic_write.conflict",
+            json!({
+                "path": target.to_string_lossy(),
+                "current": text_digest(&current),
+                "expectedContent": text_digest(&expected_content),
+                "content": text_digest(&content),
+            }),
+        );
+        return Err(FsError::new(
+            "conflict",
+            "file changed on disk; refusing to overwrite newer content",
+        ));
+    }
 
     // Unique temp filename: .{stem}.tmp-{nanos}
     let nanos = SystemTime::now()
@@ -62,9 +105,21 @@ pub fn atomic_write_text(path: String, content: String) -> Result<String, FsErro
     // Atomic rename. If it fails, clean up the temp file.
     if let Err(e) = fs::rename(&tmp, &target) {
         let _ = fs::remove_file(&tmp);
+        append_debug_log_sync(
+            "rust.atomic_write.rename_failed",
+            json!({ "path": target.to_string_lossy(), "error": e.to_string() }),
+        );
         return Err(FsError::new("rename_failed", e.to_string()));
     }
 
+    append_debug_log_sync(
+        "rust.atomic_write.success",
+        json!({
+            "path": target.to_string_lossy(),
+            "targetMetadata": path_metadata(&target),
+            "content": text_digest(&content),
+        }),
+    );
     Ok(target.to_string_lossy().into_owned())
 }
 
@@ -133,6 +188,15 @@ pub fn read_text_file(path: String) -> Result<ReadResult, FsError> {
         .and_then(|md| md.modified().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_millis());
+    append_debug_log_sync(
+        "rust.read_text_file",
+        json!({
+            "path": path.clone(),
+            "canonicalPath": canonical.clone(),
+            "metadata": path_metadata(p),
+            "content": text_digest(&content),
+        }),
+    );
     Ok(ReadResult { content, canonical_path: canonical, modified_ms })
 }
 

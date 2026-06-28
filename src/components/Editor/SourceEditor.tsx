@@ -1,7 +1,7 @@
 /**
  * Raw markdown source view — a monospace textarea bound directly to the
  * active tab's content. Edits flow through `updateContent` like the block
- * editor does, so dirty state + autosave keep working.
+ * editor does, so dirty state and manual save keep working.
  *
  * No syntax highlighting in v0.1 — just the bytes, monospaced. Upgrade to
  * CodeMirror or Shiki-decorated textarea if we end up wanting it later.

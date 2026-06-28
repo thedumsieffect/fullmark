@@ -8,6 +8,8 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            commands::debug_log::append_debug_log,
+            commands::debug_log::get_debug_log_path,
             commands::fs::atomic_write_text,
             commands::fs::list_dir,
             commands::fs::read_text_file,
@@ -15,7 +17,9 @@ pub fn run() {
             commands::launch_services::set_default_markdown_handler,
             commands::launch_services::get_default_markdown_handler,
             commands::launch_services::is_default_markdown_handler,
+            commands::open_files::take_pending_open_files,
         ])
+        .manage(commands::open_files::PendingOpenFiles::default())
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
@@ -36,6 +40,11 @@ pub fn run() {
                 .collect();
 
             if !paths.is_empty() {
+                commands::debug_log::append_debug_log_sync(
+                    "rust.opened_event",
+                    serde_json::json!({ "paths": paths.clone() }),
+                );
+                commands::open_files::push_pending_open_files(app_handle, &paths);
                 let _ = app_handle.emit("open-files", paths);
                 if let Some(win) = app_handle.get_webview_window("main") {
                     let _ = win.set_focus();
