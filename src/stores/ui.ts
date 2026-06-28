@@ -14,6 +14,9 @@ export type ViewMode = "rendered" | "source";
 
 const READER_ZOOM_LEVELS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 const DEFAULT_READER_ZOOM = 1;
+export const MIN_EDITOR_WIDTH_PERCENT = 45;
+export const MAX_EDITOR_WIDTH_PERCENT = 100;
+export const DEFAULT_EDITOR_WIDTH_PERCENT = 70;
 
 type UIState = {
   readerMode: boolean;
@@ -23,6 +26,7 @@ type UIState = {
   appearancePreference: AppearancePreference;
   themePreviewAppearance: ResolvedAppearance | null;
   viewMode: ViewMode;
+  editorWidthPercent: number;
   toggleReaderMode: () => void;
   setReaderMode: (v: boolean) => void;
   zoomReaderIn: () => void;
@@ -35,6 +39,7 @@ type UIState = {
   setThemePreviewAppearance: (t: ResolvedAppearance | null) => void;
   toggleViewMode: () => void;
   setViewMode: (v: ViewMode) => void;
+  setEditorWidthPercent: (v: number) => void;
 };
 
 const NEXT_APPEARANCE: Record<AppearancePreference, AppearancePreference> = {
@@ -66,6 +71,17 @@ function stepReaderZoom(current: number, direction: -1 | 1): number {
   return READER_ZOOM_LEVELS[nextIndex];
 }
 
+function sanitizeEditorWidthPercent(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_EDITOR_WIDTH_PERCENT;
+  }
+  const rounded = Math.round(value / 5) * 5;
+  return Math.min(
+    Math.max(rounded, MIN_EDITOR_WIDTH_PERCENT),
+    MAX_EDITOR_WIDTH_PERCENT,
+  );
+}
+
 type PersistedUIState = Partial<UIState> & {
   themeFamily?: ThemeFamilyId;
   themePreference?: AppearancePreference;
@@ -95,6 +111,7 @@ function sanitizePersistedUIState(
         : "system",
     themePreviewAppearance: null,
     viewMode: isViewMode(state.viewMode) ? state.viewMode : "rendered",
+    editorWidthPercent: sanitizeEditorWidthPercent(state.editorWidthPercent),
   };
 }
 
@@ -108,6 +125,7 @@ export const useUIStore = create<UIState>()(
       appearancePreference: "system",
       themePreviewAppearance: null,
       viewMode: "rendered",
+      editorWidthPercent: DEFAULT_EDITOR_WIDTH_PERCENT,
       toggleReaderMode: () => set((s) => ({ readerMode: !s.readerMode })),
       setReaderMode: (v) => set({ readerMode: v }),
       zoomReaderIn: () =>
@@ -128,6 +146,8 @@ export const useUIStore = create<UIState>()(
           viewMode: s.viewMode === "rendered" ? "source" : "rendered",
         })),
       setViewMode: (v) => set({ viewMode: v }),
+      setEditorWidthPercent: (v) =>
+        set({ editorWidthPercent: sanitizeEditorWidthPercent(v) }),
     }),
     {
       name: "fullmark.ui",
@@ -149,6 +169,7 @@ export const useUIStore = create<UIState>()(
         darkThemeFamily: state.darkThemeFamily,
         appearancePreference: state.appearancePreference,
         viewMode: state.viewMode,
+        editorWidthPercent: state.editorWidthPercent,
       }),
     },
   ),

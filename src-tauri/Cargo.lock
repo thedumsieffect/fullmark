@@ -834,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "fullmark"
-version = "0.1.5"
+version = "0.1.14"
 dependencies = [
  "core-foundation",
  "serde",

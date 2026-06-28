@@ -10,7 +10,12 @@ export function ViewToggle() {
   const setViewMode = useUIStore((s) => s.setViewMode);
 
   return (
-    <div className="view-toggle" role="group" aria-label="View mode">
+    <div
+      className="view-toggle"
+      role="group"
+      aria-label="View mode"
+      data-tauri-drag-region="false"
+    >
       <button
         type="button"
         className={`view-toggle-btn ${viewMode === "rendered" ? "view-toggle-active" : ""}`}

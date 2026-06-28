@@ -226,21 +226,99 @@
   font-size: 0.9em;
 }
 
-/* Table */
+/* Tables: technical notes often have wide GitHub-style pipe tables. Keep them
+   readable without forcing the whole document wider than the editor canvas. */
+.tiptap .tableWrapper {
+  margin: 1.35em 0 1.6em;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-soft);
+}
+
 .tiptap table {
-  border-collapse: collapse;
-  margin: 1em 0;
-  width: 100%;
-  font-size: 0.95em;
+  border-collapse: separate;
+  border-spacing: 0;
+  width: max-content;
+  min-width: 100%;
+  font-family: var(--ui-family);
+  font-size: 0.82em;
+  line-height: 1.45;
+  letter-spacing: 0;
+  table-layout: fixed;
 }
-.tiptap th {
-  font-weight: 600;
-  text-align: left;
-  border-bottom: 1px solid var(--border-strong);
-  padding: 0.5em 0.75em;
-}
+
+.tiptap th,
 .tiptap td {
-  padding: 0.5em 0.75em;
+  position: relative;
+  min-width: 120px;
+  max-width: 360px;
+  padding: 0.62em 0.78em;
+  vertical-align: top;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.tiptap th:last-child,
+.tiptap td:last-child {
+  border-right: none;
+}
+
+.tiptap tr:last-child td {
+  border-bottom: none;
+}
+
+.tiptap th {
+  font-weight: 700;
+  text-align: left;
+  color: var(--text);
+  background: color-mix(in srgb, var(--bg-sidebar) 78%, var(--bg-elev));
+}
+
+.tiptap tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--bg-sidebar) 42%, transparent);
+}
+
+.tiptap tbody tr:hover td {
+  background: var(--accent-soft);
+}
+
+.tiptap td p,
+.tiptap th p {
+  margin: 0;
+}
+
+.tiptap td code,
+.tiptap th code {
+  font-size: 0.86em;
+  white-space: normal;
+}
+
+.tiptap .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--selection);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tiptap .column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  bottom: 0;
+  width: 4px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.tiptap.resize-cursor {
+  cursor: col-resize;
 }
 
 /* Image */

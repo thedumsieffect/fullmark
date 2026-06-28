@@ -14,6 +14,8 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { watch, type UnwatchFn, type WatchEvent } from "@tauri-apps/plugin-fs";
+import { debugLog, debugLogNow, textDigest } from "@/services/debug-log";
 
 export type DirEntry = {
   name: string;
@@ -49,6 +51,7 @@ const ALWAYS_HIDE = new Set([
 
 const pendingWrites = new Map<string, { token: string; expiresAt: number }>();
 const SUPPRESS_WINDOW_MS = 800;
+const WATCH_DEBOUNCE_MS = 200;
 
 function makeToken() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -94,12 +97,24 @@ export async function resolvePath(path: string): Promise<string> {
 
 /** Read a text file. Returns content + canonical path + modified time. */
 export async function readTextFile(path: string): Promise<ReadResult> {
-  const result = await invoke<{
-    content: string;
-    canonicalPath: string;
-    modifiedMs?: number;
-  }>("read_text_file", { path });
-  return result;
+  debugLog("js.fs.read.begin", { path });
+  try {
+    const result = await invoke<{
+      content: string;
+      canonicalPath: string;
+      modifiedMs?: number;
+    }>("read_text_file", { path });
+    debugLog("js.fs.read.success", {
+      path,
+      canonicalPath: result.canonicalPath,
+      modifiedMs: result.modifiedMs,
+      content: textDigest(result.content),
+    });
+    return result;
+  } catch (e) {
+    debugLog("js.fs.read.error", { path, error: String(e) });
+    throw e;
+  }
 }
 
 /**
@@ -109,17 +124,63 @@ export async function readTextFile(path: string): Promise<ReadResult> {
 export async function atomicWrite(
   path: string,
   content: string,
+  expectedContent: string,
 ): Promise<string> {
+  debugLog("js.fs.atomic_write.enqueue", {
+    path,
+    content: textDigest(content),
+    expectedContent: textDigest(expectedContent),
+  });
   return queueWrite(path, async () => {
     const token = makeToken();
-    pendingWrites.set(path, { token, expiresAt: Date.now() + SUPPRESS_WINDOW_MS });
+    pendingWrites.set(path, {
+      token,
+      expiresAt: Date.now() + SUPPRESS_WINDOW_MS,
+    });
     try {
-      return await invoke<string>("atomic_write_text", { path, content });
+      await debugLogNow("js.fs.atomic_write.invoke", {
+        path,
+        token,
+        content: textDigest(content),
+        expectedContent: textDigest(expectedContent),
+      });
+      const result = await invoke<string>("atomic_write_text", {
+        path,
+        content,
+        expectedContent,
+      });
+      debugLog("js.fs.atomic_write.success", { path, token, result });
+      return result;
     } catch (e) {
       pendingWrites.delete(path);
+      debugLog("js.fs.atomic_write.error", { path, token, error: String(e) });
       throw e;
     }
   });
+}
+
+export async function watchTextFile(
+  path: string,
+  onChange: (event: WatchEvent) => void,
+): Promise<UnwatchFn> {
+  debugLog("js.fs.watch.start", { path, dir: dirname(path) });
+  return watch(
+    dirname(path),
+    (event) => {
+      debugLog("js.fs.watch.event", { path, event });
+      if (!isReloadEvent(event) || !eventTouchesPath(event, path)) {
+        debugLog("js.fs.watch.ignore", { path, reason: "not-target", event });
+        return;
+      }
+      if (shouldSuppressWatcherEvent(path)) {
+        debugLog("js.fs.watch.ignore", { path, reason: "pending-write", event });
+        return;
+      }
+      debugLog("js.fs.watch.forward", { path, event });
+      onChange(event);
+    },
+    { recursive: false, delayMs: WATCH_DEBOUNCE_MS },
+  );
 }
 
 /** List immediate children of a directory (single level). */
@@ -149,6 +210,29 @@ function isHidden(name: string): boolean {
   // Other dot-files: hide except for our own future config
   if (name.startsWith(".")) return true;
   return false;
+}
+
+function dirname(path: string): string {
+  const idx = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return idx <= 0 ? path : path.slice(0, idx);
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, "/");
+}
+
+function eventTouchesPath(event: WatchEvent, path: string): boolean {
+  const normalizedPath = normalizePath(path);
+  return event.paths.some(
+    (eventPath) => normalizePath(eventPath) === normalizedPath,
+  );
+}
+
+function isReloadEvent(event: WatchEvent): boolean {
+  const type = event.type;
+  if (typeof type !== "object") return type === "any" || type === "other";
+
+  return "create" in type || "modify" in type || "remove" in type;
 }
 
 /**

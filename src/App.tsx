@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Sidebar } from "@/components/Sidebar/Sidebar";
 import { TabBar } from "@/components/Tabs/TabBar";
 import { EditorPane } from "@/components/Editor/EditorPane";
@@ -11,9 +13,14 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { useTabsStore, selectActiveTab } from "@/stores/tabs";
 import { useUIStore } from "@/stores/ui";
 import {
+  MAX_EDITOR_WIDTH_PERCENT,
+  MIN_EDITOR_WIDTH_PERCENT,
+} from "@/stores/ui";
+import {
   resolveAppearancePreference,
   resolveThemeFamilyId,
 } from "@/services/themes";
+import { debugLog, debugLogNow, getDebugLogPath } from "@/services/debug-log";
 
 export default function App() {
   const root = useWorkspaceStore((s) => s.root);
@@ -31,11 +38,24 @@ export default function App() {
   const themePreviewAppearance = useUIStore((s) => s.themePreviewAppearance);
   const viewMode = useUIStore((s) => s.viewMode);
   const toggleViewMode = useUIStore((s) => s.toggleViewMode);
+  const editorWidthPercent = useUIStore((s) => s.editorWidthPercent);
+  const setEditorWidthPercent = useUIStore((s) => s.setEditorWidthPercent);
   const [cmdkOpen, setCmdkOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const zoomEnabled = Boolean(
     activeTab && (readerMode || viewMode === "rendered"),
   );
+
+  useEffect(() => {
+    debugLog("app.mount", {
+      version: "0.1.14",
+      root,
+    });
+    void getDebugLogPath().then((path) => {
+      console.info(`FullMark debug log: ${path}`);
+      debugLog("app.debug_log_path", { path });
+    });
+  }, []);
 
   // Restore workspace tree on launch
   useEffect(() => {
@@ -94,6 +114,13 @@ export default function App() {
       String(readerZoom),
     );
   }, [readerZoom]);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty(
+      "--editor-width-percent",
+      String(editorWidthPercent),
+    );
+  }, [editorWidthPercent]);
 
   useEffect(() => {
     if (!zoomEnabled) return;
@@ -225,41 +252,39 @@ export default function App() {
 
   // "Open With FullMark" handler
   useEffect(() => {
-    const unlistenP = listen<string[]>("open-files", async (event) => {
-      const paths = event.payload ?? [];
-      if (paths.length === 0) return;
-      const ws = useWorkspaceStore.getState();
-      if (!ws.root) {
-        const firstPath = paths[0];
-        const sep = Math.max(
-          firstPath.lastIndexOf("/"),
-          firstPath.lastIndexOf("\\"),
-        );
-        const parentDir = sep > 0 ? firstPath.slice(0, sep) : firstPath;
-        try {
-          await ws.openWorkspace(parentDir);
-        } catch (e) {
-          console.error("Failed to open workspace from file:", e);
-        }
+    let unlisten: (() => void) | undefined;
+    let disposed = false;
+    void (async () => {
+      await debugLogNow("app.open_files.effect_start");
+      try {
+        unlisten = await listen<string[]>("open-files", async (event) => {
+          await debugLogNow("app.open_files.event", {
+            paths: event.payload ?? [],
+          });
+          await openPendingFiles(event.payload ?? []);
+        });
+        await debugLogNow("app.open_files.listener_ready");
+      } catch (e) {
+        await debugLogNow("app.open_files.listener_error", {
+          error: String(e),
+        });
       }
-      const tabs = useTabsStore.getState();
-      for (const path of paths) {
-        try {
-          await tabs.openFile(path);
-        } catch (e) {
-          console.error(`Failed to open ${path}:`, e);
-        }
-      }
-    });
+
+      await debugLogNow("app.open_files.initial_drain");
+      await openPendingFiles();
+
+      if (disposed) unlisten?.();
+    })();
     return () => {
-      void unlistenP.then((fn) => fn());
+      disposed = true;
+      unlisten?.();
     };
   }, []);
 
   if (!root) {
     return (
       <div className="app app-empty">
-        <header className="app-titlebar" data-tauri-drag-region>
+        <header className="app-titlebar" onMouseDown={startTitlebarDrag}>
           <span className="app-title">FullMark</span>
         </header>
         <Welcome />
@@ -273,7 +298,7 @@ export default function App() {
   // remount the ProseMirror instance, which froze the UI on large files.
   return (
     <div className={`app app-workspace${readerMode ? " app-reader" : ""}`}>
-      <header className="app-titlebar" data-tauri-drag-region>
+      <header className="app-titlebar" onMouseDown={startTitlebarDrag}>
         <div className="app-titlebar-left" />
         <span className="app-title">
           {activeTab ? stripExt(activeTab.name) : "FullMark"}
@@ -292,6 +317,32 @@ export default function App() {
           )}
         </span>
         <div className="app-titlebar-right">
+          {activeTab && (
+            <label
+              className="editor-width-control"
+              data-tauri-drag-region="false"
+              title="Editor width"
+            >
+              <span className="editor-width-icon" aria-hidden="true">
+                ↔
+              </span>
+              <input
+                className="editor-width-slider"
+                type="range"
+                min={MIN_EDITOR_WIDTH_PERCENT}
+                max={MAX_EDITOR_WIDTH_PERCENT}
+                step={5}
+                value={editorWidthPercent}
+                onChange={(e) =>
+                  setEditorWidthPercent(e.currentTarget.valueAsNumber)
+                }
+                aria-label="Editor width"
+              />
+              <span className="editor-width-value">
+                {formatEditorWidth(editorWidthPercent)}
+              </span>
+            </label>
+          )}
           {zoomEnabled && (
             <div
               className="reader-zoom-controls"
@@ -352,10 +403,8 @@ export default function App() {
               <span>
                 {activeTab.content.split(/\s+/).filter(Boolean).length} words
               </span>
-              <span
-                className={activeTab.dirty ? "status-dirty" : "status-clean"}
-              >
-                {activeTab.dirty ? "Unsaved" : "Saved"}
+              <span className={getSaveStatusClass(activeTab)}>
+                {getSaveStatusLabel(activeTab)}
               </span>
             </>
           )}
@@ -381,6 +430,105 @@ function stripExt(name: string): string {
   return name;
 }
 
+function getSaveStatusClass(tab: { dirty: boolean; externalChanged: boolean }) {
+  if (tab.externalChanged) return "status-conflict";
+  return tab.dirty ? "status-dirty" : "status-clean";
+}
+
+function getSaveStatusLabel(tab: { dirty: boolean; externalChanged: boolean }) {
+  if (tab.externalChanged) return "External changes";
+  return tab.dirty ? "Unsaved" : "Saved";
+}
+
+async function openFiles(paths: string[]): Promise<void> {
+  if (paths.length === 0) return;
+  await debugLogNow("app.open_files.begin", { paths });
+
+  const ws = useWorkspaceStore.getState();
+  if (!ws.root) {
+    const firstPath = paths[0];
+    const sep = Math.max(
+      firstPath.lastIndexOf("/"),
+      firstPath.lastIndexOf("\\"),
+    );
+    const parentDir = sep > 0 ? firstPath.slice(0, sep) : firstPath;
+    try {
+      await debugLogNow("app.open_files.open_workspace", {
+        parentDir,
+        firstPath,
+      });
+      await ws.openWorkspace(parentDir);
+    } catch (e) {
+      console.error("Failed to open workspace from file:", e);
+      await debugLogNow("app.open_files.open_workspace_error", {
+        parentDir,
+        error: String(e),
+      });
+    }
+  }
+
+  const tabs = useTabsStore.getState();
+  for (const path of paths) {
+    try {
+      await debugLogNow("app.open_files.open_tab", { path });
+      await tabs.openFile(path);
+    } catch (e) {
+      console.error(`Failed to open ${path}:`, e);
+      await debugLogNow("app.open_files.open_tab_error", {
+        path,
+        error: String(e),
+      });
+    }
+  }
+}
+
+async function openPendingFiles(eventPaths: string[] = []): Promise<void> {
+  try {
+    const pendingPaths = await invoke<string[]>("take_pending_open_files");
+    await debugLogNow("app.open_pending_files", { eventPaths, pendingPaths });
+    await openFiles(dedupePaths([...eventPaths, ...pendingPaths]));
+  } catch (e) {
+    console.error("Failed to open pending files:", e);
+    await debugLogNow("app.open_pending_files_error", {
+      eventPaths,
+      error: String(e),
+    });
+    await openFiles(dedupePaths(eventPaths));
+  }
+}
+
+function dedupePaths(paths: string[]): string[] {
+  return [...new Set(paths)];
+}
+
+function startTitlebarDrag(e: MouseEvent<HTMLElement>): void {
+  if (e.button !== 0 || !isTitlebarDragTarget(e.target)) return;
+  if (!("__TAURI_INTERNALS__" in window)) return;
+
+  void getCurrentWindow()
+    .startDragging()
+    .catch((err) => {
+      console.error("Failed to start window drag:", err);
+    });
+}
+
+function isTitlebarDragTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+
+  return !target.closest(
+    [
+      '[data-tauri-drag-region="false"]',
+      "button",
+      "a",
+      "input",
+      "textarea",
+      "select",
+      '[role="button"]',
+      '[contenteditable="true"]',
+    ].join(","),
+  );
+}
+
 function isZoomInKey(e: KeyboardEvent): boolean {
   return e.code === "Equal" || e.code === "NumpadAdd" || e.key === "+";
 }
@@ -395,4 +543,10 @@ function isZoomResetKey(e: KeyboardEvent): boolean {
 
 function formatReaderZoom(zoom: number): string {
   return `${Math.round(zoom * 100)}%`;
+}
+
+function formatEditorWidth(widthPercent: number): string {
+  return widthPercent >= MAX_EDITOR_WIDTH_PERCENT
+    ? "Full"
+    : `${widthPercent}%`;
 }
